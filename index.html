@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>Socket.io 룸 테스트</title>
+    <style>
+      body { font-family: sans-serif; display: flex; flex-direction: column; gap: 20px; padding: 20px; }
+      #header { display: flex; justify-content: space-between; align-items: center; background: #333; color: white; padding: 10px 20px; border-radius: 8px; }
+      #main-container { display: flex; gap: 20px; }
+      #chat-section { flex: 2; border: 1px solid #ccc; padding: 20px; border-radius: 8px; }
+      #admin-section { flex: 1; border: 1px solid #ffcccc; padding: 20px; border-radius: 8px; background: #fff5f5; }
+      #room-selection { margin-bottom: 20px; padding: 10px; border: 1px solid #eee; }
+      #chat-area { display: none; }
+      #messages { list-style-type: none; padding: 0; height: 300px; overflow-y: auto; border: 1px solid #eee; margin-bottom: 10px; }
+      #messages li { padding: 5px 10px; border-bottom: 1px solid #f9f9f9; }
+      .admin-input { display: block; width: 100%; margin-bottom: 10px; padding: 8px; box-sizing: border-box; }
+      h3 { margin-top: 0; }
+    </style>
+  </head>
+  <body>
+    <!-- 상단 헤더: 접속자 수 표시 -->
+    <div id="header">
+      <h2 style="margin: 0;">Socket.io 실시간 채팅</h2>
+      <div>현재 접속자 수: <span id="user-count" style="font-weight: bold; color: #4CAF50;">0</span>명</div>
+    </div>
+
+    <div id="main-container">
+      <!-- 채팅 구역 -->
+      <div id="chat-section">
+        <h3>실시간 채팅</h3>
+        <div id="room-selection">
+          <input id="room-input" placeholder="접속할 방 이름" />
+          <button id="join-btn">방 입장</button>
+        </div>
+
+        <div id="chat-area">
+          <h4 id="current-room-title"></h4>
+          <ul id="messages"></ul>
+          <form id="form" action="">
+            <input id="input" autocomplete="off" style="width: 80%; padding: 8px;" /><button style="padding: 8px;">전송</button>
+          </form>
+          <div id="typing-status" style="font-style: italic; color: gray; height: 20px; font-size: 0.9em;"></div>
+        </div>
+      </div>
+
+      <!-- 관리자 전송 구역 (HTTP 라우터 이용) -->
+      <div id="admin-section">
+        <h3>관리자 공지 전송</h3>
+        <p style="font-size: 0.8em; color: #666;">HTTP POST 라우터를 사용하여 특정 방에 공지를 보냅니다.</p>
+        <input id="admin-room-input" class="admin-input" placeholder="대상 방 이름" />
+        <input id="admin-msg-input" class="admin-input" placeholder="공지 메시지" />
+        <button id="admin-send-btn" style="width: 100%; padding: 10px; background: #ff4444; color: white; border: none; cursor: pointer;">공지 전송 (HTTP)</button>
+        <div id="admin-result" style="margin-top: 10px; font-size: 0.8em;"></div>
+      </div>
+    </div>
+
+    <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+    <script>
+      const socket = io();
+      let currentRoom = '';
+
+      // UI 요소
+      const userCountSpan = document.getElementById('user-count');
+      const roomSelection = document.getElementById('room-selection');
+      const roomInput = document.getElementById('room-input');
+      const joinBtn = document.getElementById('join-btn');
+      const chatArea = document.getElementById('chat-area');
+      const roomTitle = document.getElementById('current-room-title');
+      const form = document.getElementById('form');
+      const input = document.getElementById('input');
+      const messages = document.getElementById('messages');
+      const typingStatus = document.getElementById('typing-status');
+      const adminRoomInput = document.getElementById('admin-room-input');
+      const adminMsgInput = document.getElementById('admin-msg-input');
+      const adminSendBtn = document.getElementById('admin-send-btn');
+      const adminResult = document.getElementById('admin-result');
+
+      // 0. 접속자 수 업데이트 수신
+      socket.on('user count', (count) => {
+        userCountSpan.textContent = count;
+      });
+
+      // 1. 방 입장 로직
+      joinBtn.addEventListener('click', () => {
+        const roomName = roomInput.value;
+        if (roomName) {
+          currentRoom = roomName;
+          socket.emit('join room', roomName);
+          roomSelection.style.display = 'none';
+          chatArea.style.display = 'block';
+          roomTitle.textContent = `현재 방: ${roomName}`;
+        }
+      });
+
+      // 2. 타이핑 알림 로직
+      let typingTimeout;
+      input.addEventListener('input', () => {
+        socket.emit('typing', { isTyping: true, room: currentRoom });
+        clearTimeout(typingTimeout);
+        typingTimeout = setTimeout(() => {
+          socket.emit('typing', { isTyping: false, room: currentRoom });
+        }, 2000);
+      });
+
+      socket.on('typing', (data) => {
+        typingStatus.textContent = data.isTyping ? `${data.userId}님이 입력 중입니다...` : '';
+      });
+
+      // 3. 메시지 전송/수신 로직
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (input.value) {
+          socket.emit('chat message', { msg: input.value, room: currentRoom });
+          socket.emit('typing', { isTyping: false, room: currentRoom });
+          input.value = '';
+        }
+      });
+
+      socket.on('chat message', (msg) => {
+        const item = document.createElement('li');
+        item.textContent = msg;
+        messages.appendChild(item);
+        messages.scrollTop = messages.scrollHeight;
+      });
+
+      // 4. 관리자 공지 전송 로직 (HTTP POST 호출)
+      adminSendBtn.addEventListener('click', async () => {
+        const room = adminRoomInput.value;
+        const msg = adminMsgInput.value;
+        if (!room || !msg) { alert('방 이름과 메시지를 입력하세요.'); return; }
+
+        try {
+          const response = await fetch('/send-to-room', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ room, msg })
+          });
+          const result = await response.json();
+          if (result.success) {
+            adminResult.textContent = '전송 성공!';
+            adminResult.style.color = 'green';
+            adminMsgInput.value = '';
+          } else { throw new Error(result.error); }
+        } catch (error) {
+          adminResult.textContent = '전송 실패: ' + error.message;
+          adminResult.style.color = 'red';
+        }
+      });
+    </script>
+  </body>
+</html>
